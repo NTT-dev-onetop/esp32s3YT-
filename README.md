@@ -1,0 +1,847 @@
+<a id="english"></a>
+
+# ESP32-S3 1.9" Parallel 8-Bit — Nguyen Thoai
+
+🌐 **English** · [Tiếng Việt](#vietnamese)
+
+A small YouTube player, internet radio and desk clock. A Python server on your PC does the heavy work; the ESP32-S3 shows the picture, plays the sound and reads the controls.
+
+> [!CAUTION]
+> ⚠️ Disclaimer
+> This project is shared **for educational and personal use only**.
+> Using `yt-dlp` to download content from YouTube may violate
+> [YouTube's Terms of Service](https://www.youtube.com/t/terms).
+> - The author does **not** encourage downloading or redistributing copyrighted content.
+> - The author is **not** responsible for how users use this project.
+> - Users are **solely responsible** for complying with local laws and platform terms.
+> - **Do not** use this project for commercial purposes or public rebroadcasting.
+
+[![Demo video](https://img.youtube.com/vi/OHEWeOGYXVg/maxresdefault.jpg)](https://www.youtube.com/watch?v=OHEWeOGYXVg)
+
+**PCB 3D View**
+| Front | Back |
+|:-:|:-:|
+| <img width="1627" height="929" alt="PCB 3D render - front" src="https://github.com/user-attachments/assets/9f7d58ee-9035-4450-a8f0-c26d1b97fe06" /> | <img width="1627" height="929" alt="PCB 3D render - back" src="https://github.com/user-attachments/assets/f43e4550-b291-4977-80e4-4609adb6c307" /> |
+
+**PCB Real View**
+| Assembled | Pinout |
+|:-:|:-:|
+| <img width="2560" height="1441" alt="PCB real - assembled" src="https://github.com/user-attachments/assets/4f1a227b-e194-4576-9554-cc8bed683d94" /> | <img width="2560" height="1514" alt="pin_out" src="https://github.com/user-attachments/assets/f96e1881-64d0-4ee9-929e-012110c25a6d" /> |
+
+**Specs:**
+- ESP32-S3 + 1.9" 8-bit parallel display (ST7789, 320×170)
+- Buck converter (replaces linear regulator), ~90% efficiency vs ~60% for LDO
+- Footprints for rotary encoder, MAX98357A, speaker header
+- USB-C 5V input, 2-layer, 1A charger
+- Battery voltage reading on GPIO 4
+
+> ⚠️ **PCB design files (schematic, gerber, BOM) are not open-source.**
+> Reason: buck converter layout is very sensitive to EMI and depends on
+> specific components — publishing it risks others copying a bad layout
+> and ending up with hard-to-debug failures. If you want to use this board, you can:
+> - Buy an off-the-shelf board (T-Display-S3) and wire it per section 2, or
+> - Contact me if you want to order a board.
+
+## ✨ Features
+
+**Playback**
+- Watch YouTube at 320×170: search, or paste a video or playlist link (up to 100 items).
+- **Music mode**: audio only at 44.1 kHz, album art and a 32-bar spectrum visualizer computed on the board. Music can keep playing while you browse.
+- **Live radio** (VOV stations by default, editable in `RADIO_data.json`).
+- Queue, favorites, history, saved playlists (up to 30), "For you" recommendations, channel pages.
+- Resume where you stopped (videos of 5 minutes or longer).
+- Repeat, shuffle, sleep timer, loudness normalization, autoplay of related videos.
+- Automatic skipping of sponsor, self-promo and interaction-reminder segments (SponsorBlock); music mode also skips non-music sections.
+
+**Device**
+- Idle **clock screen** with 7 pages: clock with lunar calendar, 6-day weather, month calendar, PC stats, news reader, gold and FX rates, photo frame.
+- Web control page for phone or PC, protected by a PIN, with QR code login.
+- Auto dimming, screen off, power off, auto power-off on battery, battery indicator and low-battery warnings (15% and 5%).
+
+## 🔧 How It Works
+
+- The server uses `yt-dlp` to get stream URLs and `ffmpeg` to convert them to MJPEG 320×170 (source up to 480p, up to 24 fps). If the direct link fails, it falls back to piping through `yt-dlp`.
+- **Video** travels over UDP: each JPEG frame is split into 1200-byte packets. The board reassembles them and decodes them in software (JPEGDEC).
+- **Audio** (PCM, 16 kHz for video, 44.1 kHz for music and radio), UI and control messages travel over TCP. The board has a 1.5 MB audio buffer and a 4 MB video buffer.
+- **A/V sync**: the board tracks the audio position actually leaving the I2S DMA and shows the frame whose timestamp matches it.
+- **UI** is rendered on the server. Screens are sent as lossless 16-bit RLE (JPEG if too large); menu animation frames are JPEG. The HUD and pop-up notes are layers the board composites over the video.
+- The board sends key presses, playback position, battery voltage and WiFi signal strength back to the server.
+
+## 1. Prerequisites
+
+**Hardware**
+
+| Item | Notes |
+|---|---|
+| ESP32-S3 board with a 1.9" 8-bit parallel display (LilyGO T-Display-S3 works) | PSRAM required (8 MB version) |
+| Rotary encoder with push button | e.g. KY-040 |
+| I2S amplifier + speaker | e.g. MAX98357A |
+| USB-C cable with data lines | Charge-only cables cannot flash code |
+
+**Software:** Python 3.10 or newer, ffmpeg, deno, Arduino IDE. Windows 10/11 is the tested platform; macOS and Linux should also work.
+
+**Network:** the PC and the board must be on the **same local network**, and the board needs **2.4 GHz** WiFi. The PC needs internet access.
+
+## 2. Wiring
+
+On a T-Display-S3 the display and two onboard buttons are already wired. You only add the encoder and the audio module.
+
+| Rotary encoder | Board pin |
+|---|---|
+| CLK (A) | GPIO 11 |
+| DT (B) | GPIO 12 |
+| SW (button) | GPIO 10 |
+| + / VCC | 3V3 |
+| GND | GND |
+
+| I2S audio module | Board pin |
+|---|---|
+| BCLK | GPIO 2 |
+| LRC (WS) | GPIO 1 |
+| DIN | GPIO 3 |
+| VIN | 5V |
+| GND | GND |
+
+Onboard buttons: **BOOT (GPIO 0)** is HOME, **GPIO 14** is BACK.
+
+<details>
+<summary>Display pins (only needed for other boards)</summary>
+
+| Signal | GPIO |
+|---|---|
+| D0 – D7 | 39, 40, 41, 42, 45, 46, 47, 48 |
+| WR / RD / DC | 8 / 9 / 7 |
+| CS / RST | 6 / 5 |
+| Backlight | 38 |
+| Display power enable | 15 |
+| Battery sense (1:2 divider) | 4 |
+
+</details>
+
+## 3. Installing Software on the PC
+
+1. Install Python from https://www.python.org/downloads/ and tick **"Add python.exe to PATH"**. Check with `python --version`.
+2. Install ffmpeg and deno, then **reopen** the command window:
+
+```
+winget install Gyan.FFmpeg
+winget install DenoLand.Deno
+```
+
+macOS: `brew install ffmpeg deno`. Linux: `sudo apt install ffmpeg`, and see https://docs.deno.com/runtime/ for deno.
+
+3. Install the Python libraries:
+
+```
+pip install -U "yt-dlp[default]" pillow numpy psutil qrcode
+```
+
+`yt-dlp`, `pillow` and `numpy` are required. `psutil` (PC stats) and `qrcode` (QR login) are optional.
+
+## 4. Running the Server
+
+Put `server.py` in a folder (e.g. `C:\Main`), open a command window there and run:
+
+```
+python server.py
+```
+
+The server is ready when it prints a line like:
+
+```
+Server: http://192.168.15.10:8080
+```
+
+When Windows Firewall asks, tick **Private networks** and click **Allow access**.
+
+For one-click start, create `run.bat` next to `server.py`:
+
+```
+@echo off
+chcp 65001 >nul
+cd /d %~dp0
+python server.py
+pause
+```
+
+Keep the window open while using the device.
+
+## 5. Flashing the Board
+
+**Libraries**
+
+1. Install Arduino IDE 2.x.
+2. **File → Preferences → Additional boards manager URLs:** `https://espressif.github.io/arduino-esp32/package_esp32_index.json`
+3. **Boards Manager:** install **esp32** by Espressif, version **3.x** (2.x will not compile).
+4. **Library Manager:** install **LovyanGFX**, **JPEGDEC** (Larry Bank) and **WiFiManager** (tzapu).
+
+**Tools menu**
+
+| Setting | Value |
+|---|---|
+| Board | ESP32S3 Dev Module |
+| USB CDC On Boot | Enabled |
+| Flash Size | 16MB |
+| Partition Scheme | 16M Flash (3MB APP/9.9MB FATFS) |
+| **PSRAM** | **OPI PSRAM** (required) |
+| Flash Mode | QIO 80MHz |
+| CPU Frequency | 240MHz |
+
+**Upload:** open the `.ino`, choose the port, click **Upload**. If it fails, hold **BOOT**, reconnect USB, release, and upload again.
+
+## 6. First-Time WiFi Setup
+
+1. The screen shows `Ket noi WiFi: ESP32_S3`.
+2. On your phone, connect to the **`ESP32_S3`** network (no password).
+3. The setup page opens by itself, or go to `192.168.4.1`.
+4. Choose **Configure WiFi**, pick your 2.4 GHz network and enter the password.
+5. Leave **IP server** empty for auto-discovery. Fill it in only if discovery fails; a manual IP turns discovery off.
+6. Click **Save**. The board connects.
+
+**To set up again:** hold the encoder while powering on or resetting, and keep holding about 1.5 seconds. The setup page also opens after WiFi has been lost for more than 60 seconds.
+
+## 7. First Boot
+
+Each power-on runs a self-test:
+
+```
+[ OK ] Screen 320x170
+[ OK ] Memory 8MB
+[ OK ] Audio 16kHz
+[ OK ] WiFi 192.168.15.25
+[ OK ] Server 192.168.15.10
+[ OK ] Ready - Nguyen Thoai
+```
+
+| Result | Meaning |
+|---|---|
+| `[FAIL] Server`, then `Not Ready - Continue` | Server not reached. The board keeps retrying |
+| `[FAIL] Audio` | I2S or audio buffer could not start. Video still plays, without sound |
+| `[FAIL] Memory` | Usually a wrong PSRAM setting. **The board stops here** |
+
+`Audio OK` does not prove the amplifier is wired correctly: the board cannot detect it.
+
+If `deno`, `yt-dlp-ejs`, `psutil`, `qrcode` or `cookies.txt` is missing, a **"Thiếu file hỗ trợ"** (missing support files) screen appears. Press any button to continue. `cookies.txt` is only needed if YouTube asks you to sign in (section 10).
+
+## 8. Usage
+
+### 8.1. Controls
+
+**Click** = press and release. **Long press** = hold 0.5 s. **Very long press** = hold 1.8 s. **Hold + rotate** = rotate while pressing.
+
+**Menus**
+
+| Action | Result |
+|---|---|
+| Rotate | Move (fast turning scrolls faster in long lists) |
+| Click | Select. On a `< >` row: start or finish editing the value |
+| Long press | Video row: open its options. Other rows: select |
+| Hold + rotate right | Home: down a row. `< >` row: increase. Video row: options. Other: select |
+| Hold + rotate left | Home: up a row. `< >` row: decrease. Other: back |
+| BACK | Go back |
+| HOME / very long press | Home screen |
+
+Video options: play now, add to queue (or move / remove if already queued), favorite, view channel.
+
+**Playing video, music or radio**
+
+| Action | Result |
+|---|---|
+| Rotate | Seek (radio: volume) |
+| Hold + rotate | Previous / next item or station |
+| Click | "Đang phát" (Now playing) menu; playback pauses |
+| Long press | Pause / resume |
+| BACK / HOME | Volume up / down by 10 |
+| Very long press | Video: stop and go home. Music and radio: go home, **keep playing** |
+
+While loading, click or BACK cancels. When the screen is **off** (standby), the first press only wakes it.
+
+**Now playing menu:** continue, current list, save playlist, browse while playing (music), volume, switch Video ↔ Music, previous, restart, repeat, shuffle, sleep timer, next, favorite, channel videos, stop, home. Radio has a shorter menu.
+
+### 8.2. On-screen keyboard (Tìm kiếm)
+
+| Action | Result |
+|---|---|
+| Rotate | Move across keys, suggestions and buttons |
+| Hold + rotate | Move a whole row |
+| Click | Type the key or pick a suggestion |
+| Long press | Search now |
+| BACK | Delete one character (closes the keyboard when empty) |
+| HOME | Space |
+
+Three suggestions appear above the keys: recent searches, then live YouTube suggestions. The keyboard has no Vietnamese accents; type without them (e.g. `nhac tre`). **Chủ đề** offers 10 preset topics.
+
+### 8.3. Phone / PC control (recommended)
+
+1. Connect to the same WiFi as the PC.
+2. On the board open **Web**, then scan the QR code, or open the address and enter the 4-digit PIN.
+3. Type a keyword or paste a video / playlist link.
+
+The page has tabs **Kết quả** (results), **Hàng đợi** (queue), **Playlist**, **Radio**, **Yêu thích** (favorites), **Đã xem** (history) and **Ảnh** (photos). It also offers pause, ±30 s, previous / next, stop, favorite, volume, brightness, Video / Music mode, sleep timer and **Đổi PIN** (change PIN). On a PC, `Alt+↑` / `Alt+↓` change volume by 5.
+
+**Security:** the page uses plain HTTP and is meant for your home network only. Do **not** forward port 8080 to the internet. Five wrong PINs lock that device for 5 minutes. Changing the PIN signs out all browsers. PIN login is unavailable while the screen is off.
+
+### 8.4. Home screen
+
+| Item | Purpose |
+|---|---|
+| Đang phát / Xem tiếp | Return to background music, or resume what the idle timer stopped |
+| Danh sách | Current playlist |
+| Tìm kiếm | Search |
+| Chủ đề | Suggested topics |
+| Dành cho bạn | Recommendations from your history and favorites |
+| Radio | Live stations |
+| Yêu thích | Favorites |
+| Hàng đợi | Up next (kept after restart) |
+| Đã lưu | Saved playlists |
+| Đã xem | Watch history |
+| Kết quả | Last search results |
+| Tìm gần đây | Recent searches |
+| Web | QR code, address and PIN |
+| Đồng hồ | Clock screen |
+| Tắt nguồn | Cancel / screen off (light sleep) / power off (deep sleep). Press the encoder to wake |
+| Cài đặt | Settings |
+
+### 8.5. Clock screen
+
+It opens after 5 minutes without activity (paused playback is stopped and can be resumed with **Xem tiếp**). Rotate to change page. Click or BACK leaves; HOME goes home.
+
+| Page | Content |
+|---|---|
+| 1 | Time, solar and lunar date, holidays, current weather (dimmed) |
+| 2 | 6-day forecast |
+| 3 | Month calendar (hold + rotate: change month) |
+| 4 | PC stats: CPU, RAM, disk, network (needs `psutil`) |
+| 5 | News (hold + rotate: next set; changes every 10 s) |
+| 6 | SJC gold and Vietcombank rates (USD, EUR, JPY, CNY) |
+| 7 | Photo frame (hold + rotate: next photo) |
+
+**Reading news (page 5):** click to enter selection, rotate to choose, click to read, rotate to scroll, click to go back. Hold + rotate left or BACK goes back one level.
+
+The default city is **TP. Hồ Chí Minh**. Change it in **Cài đặt → Địa điểm thời tiết**.
+
+**Photos:** on the web **Ảnh** tab, choose a picture, drag and zoom it, then **Lưu vào khung ảnh**. Up to 100 photos, stored in `Picture_data/`.
+
+**Radio stations** are stored in `RADIO_data.json`:
+
+```
+[
+ {"name": "My station", "url": "https://example.com/stream.m3u8"}
+]
+```
+
+A dropped stream is retried up to 3 times.
+
+### 8.6. Settings
+
+| Group | Item | Values (default in bold) |
+|---|---|---|
+| Playback | Chế độ phát (mode) | **Video**, Music |
+| | Chất lượng video (quality) | Low, **Medium**, High (JPEG quality) |
+| | Bước tua (seek step) | **10**, 15, 30, 60 s |
+| | Tự phát video kế (autoplay next) | **On**, Off |
+| | Phát bài liên quan (play related) | **On**, Off |
+| | Lặp lại (repeat) | **Off**, One, All |
+| | Ngẫu nhiên (shuffle) | On, **Off** |
+| | Bỏ qua quảng cáo (skip ads) | **On**, Off |
+| Sound | Âm lượng (volume) | 0–100%, steps of 10 |
+| | Cân bằng âm lượng (normalize) | **On**, Off |
+| | Hẹn giờ tắt (sleep timer) | **Off**, 15, 30, 60, 90, 120 min (then screen off) |
+| Screen | Độ sáng (brightness) | 10–100% |
+| | Tự giảm sáng (auto dim) | Off, **1**, 5, 10 min (not while watching video) |
+| | Hiệu ứng (menu animation) | **On**, Off |
+| | Hiệu ứng nhạc (visualizer) | **On**, Off |
+| | Đổi ảnh (photo interval) | Off, 5 s, **10 s**, 30 s, 1 min, 5 min |
+| System | Địa điểm thời tiết (city) | 34 provinces / cities |
+| | Mã PIN web (web PIN) | **Random**, Fixed (`1510` or the one you set), Off |
+| | Tự tắt khi dùng pin (battery auto-off) | Off, 10, **30**, 60 min |
+| | Xóa lịch sử xem | Clear history |
+| | Thông tin | Address and configuration |
+
+Battery auto-off works on the clock screen only, and not on the PC stats or photo pages or while reading news. Mode and quality set here apply from the next video; switching from the Now playing menu or the web is immediate.
+
+## 9. Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| **"Khong thay server"** | Start `server.py`; use the same network (guest WiFi often blocks devices); check the firewall |
+| "Khong thay server (IP nhap tay)" | The manual IP is wrong or changed. Run WiFi setup and clear **IP server** |
+| **"Mat ket noi server"** | Restart `server.py`; the board reconnects |
+| **"Không phát được"** or YouTube asks to sign in | Update: `pip install -U "yt-dlp[default]"`; then see section 10 |
+| **"Không nghe được đài này"** | Fix the URL in `RADIO_data.json` |
+| Picture but no sound | Check I2S wiring; raise volume with BACK |
+| Stuttering video or audio | Move closer to the router, set quality to Low |
+| Black screen or `[FAIL] Memory` | Select **OPI PSRAM** and flash again |
+| Encoder direction reversed | Swap CLK and DT |
+| One click moves two steps | Change `#define ENC_STEPS 2` to `4` and flash again |
+| Weather, news or rates empty | Check the PC's internet |
+| No QR code / no PC stats | `pip install qrcode psutil`, restart the server |
+
+Open the firewall (command window as Administrator):
+
+```
+netsh advfirewall firewall add rule name="ESP32S3 TCP" dir=in action=allow protocol=TCP localport=8080
+netsh advfirewall firewall add rule name="ESP32S3 UDP" dir=in action=allow protocol=UDP localport=8081-8082
+```
+
+## 10. YouTube Sign-In (cookies)
+
+1. Sign in to YouTube in your PC browser.
+2. Export `cookies.txt` with an extension such as **"Get cookies.txt LOCALLY"**.
+3. Put it next to `server.py` and restart.
+
+Or set `COOKIES_BROWSER = "chrome"` (`"edge"`, `"firefox"`) near the top of `server.py`.
+
+**Never share `cookies.txt`**: it contains your login session. Do not commit it to Git.
+
+## 11. Technical Info
+
+| Port | Protocol | Purpose |
+|---|---|---|
+| 8080 | TCP | Web page and board channel (UI, audio, control) |
+| 8081 | UDP | Server beacon for auto-discovery |
+| 8082 | UDP | Video |
+
+External services: YouTube, SponsorBlock, Open-Meteo, Tuổi Trẻ (Thanh Niên and Dân trí as fallbacks), vang.today, Vietcombank.
+
+```
+Server folder
+├── server.py
+├── cookies.txt          (optional)
+├── run.bat              (optional)
+├── ESP32S3_data.json    (auto: favorites, history, queue, playlists, settings, PIN)
+├── RADIO_data.json      (auto: radio stations)
+└── Picture_data/        (auto: photos)
+```
+
+<div align="center">
+
+**Made by Thoai for the ESP32 community**
+
+</div>
+
+---
+
+<br>
+
+<a id="vietnamese"></a>
+
+# ESP32-S3 1.9" Song Song 8-Bit — Nguyên Thoại
+
+🌐 [English](#english) · **Tiếng Việt**
+
+Máy xem YouTube, nghe radio và đồng hồ để bàn cỡ nhỏ. Server Python trên PC lo phần xử lý nặng; ESP32-S3 hiển thị hình, phát tiếng và nhận nút bấm.
+
+> [!CAUTION]
+> ⚠️ Tuyên bố miễn trừ trách nhiệm
+> Dự án này được chia sẻ **chỉ cho mục đích học tập và sử dụng cá nhân**.
+> Sử dụng `yt-dlp` để tải nội dung từ YouTube có thể vi phạm
+> [Điều khoản Dịch vụ của YouTube](https://www.youtube.com/t/terms).
+> - Tác giả **không** khuyến khích việc tải xuống hoặc phân phối lại nội dung có bản quyền.
+> - Tác giả **không chịu trách nhiệm** về cách người dùng sử dụng dự án này.
+> - Người dùng **hoàn toàn chịu trách nhiệm** về việc tuân thủ luật pháp địa phương và điều khoản nền tảng.
+> - **Không** sử dụng dự án này cho mục đích thương mại hoặc phát sóng lại công khai.
+
+[![Video demo](https://img.youtube.com/vi/OHEWeOGYXVg/maxresdefault.jpg)](https://www.youtube.com/watch?v=OHEWeOGYXVg)
+
+**Xem PCB 3D**
+| Mặt trước | Mặt sau |
+|:-:|:-:|
+| <img width="1627" height="929" alt="PCB 3D render - front" src="https://github.com/user-attachments/assets/9f7d58ee-9035-4450-a8f0-c26d1b97fe06" /> | <img width="1627" height="929" alt="PCB 3D render - back" src="https://github.com/user-attachments/assets/f43e4550-b291-4977-80e4-4609adb6c307" /> |
+
+**Xem PCB thực tế**
+| Đã lắp ráp | Sơ đồ chân |
+|:-:|:-:|
+| <img width="2560" height="1441" alt="PCB real - assembled" src="https://github.com/user-attachments/assets/4f1a227b-e194-4576-9554-cc8bed683d94" /> | <img width="2560" height="1514" alt="pin_out" src="https://github.com/user-attachments/assets/f96e1881-64d0-4ee9-929e-012110c25a6d" /> |
+
+**Thông số kỹ thuật:**
+- ESP32-S3 + màn hình 1.9" song song 8-bit (ST7789, 320×170)
+- Mạch buck converter (thay linear regulator), hiệu suất ~90% so với ~60% của LDO
+- Footprint cho rotary encoder, MAX98357A, header loa
+- Đầu vào USB-C 5V, mạch 2 lớp, sạc 1A
+- Đọc điện áp pin trên GPIO 4
+
+> ⚠️ **File thiết kế PCB (schematic, gerber, BOM) không phải mã nguồn mở.**
+> Lý do: layout buck converter rất nhạy cảm với EMI và phụ thuộc vào
+> linh kiện cụ thể — công bố nó có nguy cơ khiến người khác copy một layout kém
+> và gặp phải lỗi khó debug. Nếu bạn muốn dùng board này, bạn có thể:
+> - Mua board có sẵn (T-Display-S3) và đấu dây theo mục 2, hoặc
+> - Liên hệ tác giả nếu bạn muốn đặt board.
+
+## ✨ Tính năng
+
+**Phát nội dung**
+- Xem YouTube ở 320×170: tìm kiếm, hoặc dán link video / playlist (tối đa 100 bài).
+- **Chế độ nhạc**: chỉ phát tiếng 44.1 kHz, có ảnh bìa và hiệu ứng phổ 32 cột do board tự tính. Nhạc có thể phát nền trong khi duyệt menu.
+- **Radio trực tiếp** (mặc định là các đài VOV, sửa được trong `RADIO_data.json`).
+- Hàng đợi, yêu thích, lịch sử, lưu playlist (tối đa 30), "Dành cho bạn", xem video của kênh.
+- Xem tiếp từ chỗ đã dừng (video từ 5 phút trở lên).
+- Lặp lại, ngẫu nhiên, hẹn giờ tắt, cân bằng âm lượng, tự phát bài liên quan.
+- Tự bỏ qua đoạn tài trợ, tự quảng cáo, kêu gọi like/đăng ký (SponsorBlock); chế độ nhạc bỏ cả đoạn không phải nhạc.
+
+**Thiết bị**
+- **Màn hình đồng hồ** 7 trang: giờ và lịch âm, thời tiết 6 ngày, lịch tháng, thông số PC, đọc tin tức, giá vàng và tỷ giá, khung ảnh.
+- Trang điều khiển web cho điện thoại / PC, bảo vệ bằng mã PIN, đăng nhập nhanh bằng mã QR.
+- Tự giảm sáng, tắt màn hình, tắt nguồn, tự tắt khi dùng pin, hiển thị pin và cảnh báo pin yếu (15% và 5%).
+
+## 🔧 Cách hoạt động
+
+- Server dùng `yt-dlp` lấy link stream và `ffmpeg` chuyển sang MJPEG 320×170 (nguồn tối đa 480p, tối đa 24 fps). Nếu link trực tiếp lỗi, server chuyển sang đọc qua pipe của `yt-dlp`.
+- **Hình** truyền qua UDP: mỗi khung JPEG được chia thành gói 1200 byte. Board ghép lại và giải mã bằng phần mềm (JPEGDEC).
+- **Tiếng** (PCM 16 kHz cho video, 44.1 kHz cho nhạc và radio), giao diện và lệnh điều khiển truyền qua TCP. Board có bộ đệm tiếng 1.5 MB và bộ đệm hình 4 MB.
+- **Đồng bộ hình tiếng**: board theo dõi vị trí âm thanh thực sự đang ra loa (qua I2S DMA) và hiện khung hình có mốc thời gian khớp.
+- **Giao diện** được vẽ trên server. Màn hình gửi dạng RLE 16-bit không mất dữ liệu (dùng JPEG nếu quá lớn); khung chuyển động menu là JPEG. Thanh HUD và thông báo là các lớp board chồng lên video.
+- Board gửi ngược về server: phím bấm, vị trí phát, điện áp pin và cường độ WiFi.
+
+## 1. Yêu cầu
+
+**Phần cứng**
+
+| Linh kiện | Ghi chú |
+|---|---|
+| Board ESP32-S3 màn hình 1.9" song song 8-bit (LilyGO T-Display-S3 dùng được) | Bắt buộc có PSRAM (bản 8 MB) |
+| Rotary encoder có nút nhấn | Ví dụ KY-040 |
+| Module khuếch đại I2S + loa | Ví dụ MAX98357A |
+| Cáp USB-C truyền dữ liệu | Cáp chỉ sạc sẽ không nạp được code |
+
+**Phần mềm:** Python 3.10 trở lên, ffmpeg, deno, Arduino IDE. Đã kiểm thử trên Windows 10/11; macOS và Linux cũng nên chạy được.
+
+**Mạng:** PC và board phải cùng **mạng nội bộ**, board cần WiFi **2.4 GHz**. PC cần có internet.
+
+## 2. Đấu dây
+
+Với T-Display-S3, màn hình và hai nút trên board đã đấu sẵn. Bạn chỉ cần đấu thêm encoder và module âm thanh.
+
+| Rotary encoder | Chân board |
+|---|---|
+| CLK (A) | GPIO 11 |
+| DT (B) | GPIO 12 |
+| SW (nút nhấn) | GPIO 10 |
+| + / VCC | 3V3 |
+| GND | GND |
+
+| Module âm thanh I2S | Chân board |
+|---|---|
+| BCLK | GPIO 2 |
+| LRC (WS) | GPIO 1 |
+| DIN | GPIO 3 |
+| VIN | 5V |
+| GND | GND |
+
+Nút có sẵn: **BOOT (GPIO 0)** là HOME, **GPIO 14** là BACK.
+
+<details>
+<summary>Chân màn hình (chỉ cần khi dùng board khác)</summary>
+
+| Tín hiệu | GPIO |
+|---|---|
+| D0 – D7 | 39, 40, 41, 42, 45, 46, 47, 48 |
+| WR / RD / DC | 8 / 9 / 7 |
+| CS / RST | 6 / 5 |
+| Đèn nền | 38 |
+| Cấp nguồn màn hình | 15 |
+| Đo pin (cầu chia 1:2) | 4 |
+
+</details>
+
+## 3. Cài phần mềm trên PC
+
+1. Cài Python từ https://www.python.org/downloads/ và nhớ tick **"Add python.exe to PATH"**. Kiểm tra bằng `python --version`.
+2. Cài ffmpeg và deno, sau đó **mở lại** cửa sổ lệnh:
+
+```
+winget install Gyan.FFmpeg
+winget install DenoLand.Deno
+```
+
+macOS: `brew install ffmpeg deno`. Linux: `sudo apt install ffmpeg`, còn deno xem tại https://docs.deno.com/runtime/.
+
+3. Cài thư viện Python:
+
+```
+pip install -U "yt-dlp[default]" pillow numpy psutil qrcode
+```
+
+`yt-dlp`, `pillow`, `numpy` là bắt buộc. `psutil` (thông số PC) và `qrcode` (mã QR) là tùy chọn.
+
+## 4. Chạy server
+
+Đặt `server.py` vào một thư mục (ví dụ `C:\Main`), mở cửa sổ lệnh tại đó và chạy:
+
+```
+python server.py
+```
+
+Server đã sẵn sàng khi hiện dòng tương tự:
+
+```
+Server: http://192.168.15.10:8080
+```
+
+Khi Windows Firewall hỏi, tick **Private networks** rồi bấm **Allow access**.
+
+Để khởi chạy bằng một cú nhấp, tạo `run.bat` cạnh `server.py`:
+
+```
+@echo off
+chcp 65001 >nul
+cd /d %~dp0
+python server.py
+pause
+```
+
+Giữ cửa sổ này mở trong khi dùng thiết bị.
+
+## 5. Nạp code cho board
+
+**Thư viện**
+
+1. Cài Arduino IDE 2.x.
+2. **File → Preferences → Additional boards manager URLs:** `https://espressif.github.io/arduino-esp32/package_esp32_index.json`
+3. **Boards Manager:** cài **esp32** của Espressif, bản **3.x** (bản 2.x không biên dịch được).
+4. **Library Manager:** cài **LovyanGFX**, **JPEGDEC** (Larry Bank), **WiFiManager** (tzapu).
+
+**Menu Tools**
+
+| Cài đặt | Giá trị |
+|---|---|
+| Board | ESP32S3 Dev Module |
+| USB CDC On Boot | Enabled |
+| Flash Size | 16MB |
+| Partition Scheme | 16M Flash (3MB APP/9.9MB FATFS) |
+| **PSRAM** | **OPI PSRAM** (bắt buộc) |
+| Flash Mode | QIO 80MHz |
+| CPU Frequency | 240MHz |
+
+**Nạp:** mở file `.ino`, chọn cổng, bấm **Upload**. Nếu lỗi, giữ **BOOT**, cắm lại USB, thả ra rồi nạp lại.
+
+## 6. Cài WiFi lần đầu
+
+1. Màn hình hiện `Ket noi WiFi: ESP32_S3`.
+2. Trên điện thoại, kết nối mạng **`ESP32_S3`** (không mật khẩu).
+3. Trang cấu hình tự mở, hoặc truy cập `192.168.4.1`.
+4. Chọn **Configure WiFi**, chọn mạng 2.4 GHz và nhập mật khẩu.
+5. Để trống **IP server** để board tự tìm PC. Chỉ điền khi tự tìm không được; đã nhập IP tay thì board không tự tìm nữa.
+6. Bấm **Save**. Board sẽ kết nối.
+
+**Cài lại:** giữ núm khi bật nguồn hoặc reset, giữ khoảng 1.5 giây. Trang cấu hình cũng tự mở khi mất WiFi quá 60 giây.
+
+## 7. Khởi động
+
+Mỗi lần bật, board tự kiểm tra:
+
+```
+[ OK ] Screen 320x170
+[ OK ] Memory 8MB
+[ OK ] Audio 16kHz
+[ OK ] WiFi 192.168.15.25
+[ OK ] Server 192.168.15.10
+[ OK ] Ready - Nguyen Thoai
+```
+
+| Kết quả | Ý nghĩa |
+|---|---|
+| `[FAIL] Server` rồi `Not Ready - Continue` | Chưa thấy server. Board tiếp tục thử lại |
+| `[FAIL] Audio` | Không khởi tạo được I2S hoặc bộ đệm tiếng. Vẫn xem được hình, không có tiếng |
+| `[FAIL] Memory` | Thường do chọn sai PSRAM. **Board dừng tại đây** |
+
+`Audio OK` không có nghĩa là loa đã đấu đúng: board không thể phát hiện module khuếch đại.
+
+Nếu thiếu `deno`, `yt-dlp-ejs`, `psutil`, `qrcode` hoặc `cookies.txt`, màn hình **"Thiếu file hỗ trợ"** sẽ hiện. Bấm nút bất kỳ để tiếp tục. `cookies.txt` chỉ cần khi YouTube đòi đăng nhập (mục 10).
+
+## 8. Sử dụng
+
+### 8.1. Điều khiển
+
+**Bấm** = nhấn rồi thả. **Nhấn giữ** = giữ 0.5 giây. **Giữ rất lâu** = giữ 1.8 giây. **Giữ + xoay** = vừa nhấn vừa xoay.
+
+**Trong menu**
+
+| Thao tác | Kết quả |
+|---|---|
+| Xoay | Di chuyển (danh sách dài: xoay nhanh cuộn nhanh) |
+| Bấm | Chọn. Ở hàng `< >`: bắt đầu hoặc kết thúc chỉnh giá trị |
+| Nhấn giữ | Hàng video: mở tùy chọn. Hàng khác: chọn |
+| Giữ + xoay phải | Màn chính: xuống một hàng. Hàng `< >`: tăng. Hàng video: tùy chọn. Khác: chọn |
+| Giữ + xoay trái | Màn chính: lên một hàng. Hàng `< >`: giảm. Khác: quay lại |
+| BACK | Quay lại |
+| HOME / giữ rất lâu | Về màn hình chính |
+
+Tùy chọn của video: phát ngay, thêm vào hàng đợi (hoặc đổi thứ tự / xóa nếu đã có), yêu thích, xem kênh.
+
+**Đang phát video, nhạc hoặc radio**
+
+| Thao tác | Kết quả |
+|---|---|
+| Xoay | Tua (radio: âm lượng) |
+| Giữ + xoay | Bài / đài trước hoặc sau |
+| Bấm | Mở menu "Đang phát", tạm dừng phát |
+| Nhấn giữ | Tạm dừng / tiếp tục |
+| BACK / HOME | Tăng / giảm âm lượng 10 |
+| Giữ rất lâu | Video: dừng và về màn chính. Nhạc và radio: về màn chính, **vẫn phát** |
+
+Khi đang tải, bấm núm hoặc BACK để hủy. Khi màn hình đã **tắt** (chế độ chờ), lần bấm đầu chỉ đánh thức.
+
+**Menu Đang phát:** tiếp tục, danh sách phát, lưu playlist, duyệt bài khác (nhạc), âm lượng, chuyển Video ↔ Nhạc, bài trước, phát lại từ đầu, lặp lại, ngẫu nhiên, hẹn giờ tắt, bài kế, yêu thích, video của kênh, dừng, về màn chính. Radio có menu ngắn hơn.
+
+### 8.2. Bàn phím trên màn hình (Tìm kiếm)
+
+| Thao tác | Kết quả |
+|---|---|
+| Xoay | Di chuyển qua phím, gợi ý và các nút |
+| Giữ + xoay | Nhảy cả hàng |
+| Bấm | Gõ phím hoặc chọn gợi ý |
+| Nhấn giữ | Tìm ngay |
+| BACK | Xóa một ký tự (ô trống thì đóng bàn phím) |
+| HOME | Dấu cách |
+
+Phía trên có 3 gợi ý: từ khóa gần đây, sau đó là gợi ý trực tiếp từ YouTube. Bàn phím không có dấu, hãy gõ không dấu (ví dụ `nhac tre`). Mục **Chủ đề** có sẵn 10 chủ đề.
+
+### 8.3. Điều khiển bằng điện thoại / PC (khuyên dùng)
+
+1. Kết nối cùng WiFi với PC.
+2. Trên board mở **Web**, quét mã QR, hoặc mở địa chỉ và nhập PIN 4 số.
+3. Gõ từ khóa hoặc dán link video / playlist.
+
+Trang có các tab **Kết quả, Hàng đợi, Playlist, Radio, Yêu thích, Đã xem, Ảnh**, cùng các nút tạm dừng, ±30 giây, trước / sau, dừng, lưu yêu thích, âm lượng, độ sáng, chế độ Video / Nhạc, hẹn giờ tắt và **Đổi PIN**. Trên PC, `Alt+↑` / `Alt+↓` chỉnh âm lượng 5 đơn vị.
+
+**Bảo mật:** trang dùng HTTP thường, chỉ dành cho mạng nhà. **Không** mở (port forward) cổng 8080 ra internet. Sai PIN 5 lần sẽ khóa 5 phút. Đổi PIN sẽ đăng xuất mọi trình duyệt. Không đăng nhập PIN được khi màn hình đang tắt.
+
+### 8.4. Màn hình chính
+
+| Mục | Công dụng |
+|---|---|
+| Đang phát / Xem tiếp | Quay lại nhạc phát nền, hoặc xem tiếp bài bị dừng do để lâu |
+| Danh sách | Danh sách đang phát |
+| Tìm kiếm | Tìm video |
+| Chủ đề | Chủ đề gợi ý |
+| Dành cho bạn | Gợi ý theo lịch sử và yêu thích |
+| Radio | Đài trực tiếp |
+| Yêu thích | Video đã lưu yêu thích |
+| Hàng đợi | Phát tiếp theo (giữ lại sau khi khởi động lại) |
+| Đã lưu | Playlist đã lưu |
+| Đã xem | Lịch sử xem |
+| Kết quả | Kết quả tìm lần cuối |
+| Tìm gần đây | Từ khóa đã tìm |
+| Web | Mã QR, địa chỉ, PIN |
+| Đồng hồ | Mở màn hình đồng hồ |
+| Tắt nguồn | Hủy / tắt màn hình (ngủ nhẹ) / tắt nguồn (ngủ sâu). Bấm núm để bật lại |
+| Cài đặt | Cài đặt |
+
+### 8.5. Màn hình đồng hồ
+
+Tự mở sau 5 phút không thao tác (bài đang tạm dừng sẽ bị dừng, xem lại bằng **Xem tiếp**). Xoay để đổi trang. Bấm hoặc BACK để thoát; HOME về màn chính.
+
+| Trang | Nội dung |
+|---|---|
+| 1 | Giờ, ngày dương và âm, ngày lễ, thời tiết hiện tại (giảm sáng) |
+| 2 | Dự báo 6 ngày |
+| 3 | Lịch tháng (giữ + xoay: đổi tháng) |
+| 4 | Thông số PC: CPU, RAM, ổ đĩa, mạng (cần `psutil`) |
+| 5 | Tin tức (giữ + xoay: nhóm tin khác; tự đổi mỗi 10 giây) |
+| 6 | Giá vàng SJC và tỷ giá Vietcombank (USD, EUR, JPY, CNY) |
+| 7 | Khung ảnh (giữ + xoay: ảnh khác) |
+
+**Đọc tin (trang 5):** bấm để vào chế độ chọn, xoay chọn tin, bấm để đọc, xoay để cuộn, bấm để quay lại. Giữ + xoay trái hoặc BACK để lùi một cấp.
+
+Thành phố mặc định là **TP. Hồ Chí Minh**, đổi tại **Cài đặt → Địa điểm thời tiết**.
+
+**Khung ảnh:** trên web mở tab **Ảnh**, chọn ảnh, kéo và phóng to, rồi **Lưu vào khung ảnh**. Tối đa 100 ảnh, lưu trong `Picture_data/`.
+
+**Đài radio** lưu trong `RADIO_data.json`:
+
+```
+[
+ {"name": "Đài của tôi", "url": "https://example.com/stream.m3u8"}
+]
+```
+
+Luồng bị ngắt sẽ được nối lại tối đa 3 lần.
+
+### 8.6. Cài đặt
+
+| Nhóm | Mục | Giá trị (mặc định in đậm) |
+|---|---|---|
+| Phát | Chế độ phát | **Video**, Nhạc |
+| | Chất lượng video | Thấp, **Trung bình**, Cao (chất lượng JPEG) |
+| | Bước tua | **10**, 15, 30, 60 giây |
+| | Tự phát video kế | **Bật**, Tắt |
+| | Phát bài liên quan | **Bật**, Tắt |
+| | Lặp lại | **Tắt**, Một bài, Tất cả |
+| | Ngẫu nhiên | Bật, **Tắt** |
+| | Bỏ qua quảng cáo | **Bật**, Tắt |
+| Âm thanh | Âm lượng | 0–100%, bước 10 |
+| | Cân bằng âm lượng | **Bật**, Tắt |
+| | Hẹn giờ tắt | **Tắt**, 15, 30, 60, 90, 120 phút (hết giờ thì tắt màn hình) |
+| Màn hình | Độ sáng | 10–100% |
+| | Tự giảm sáng | Tắt, **1**, 5, 10 phút (không giảm khi đang xem video) |
+| | Hiệu ứng | **Bật**, Tắt |
+| | Hiệu ứng nhạc | **Bật**, Tắt |
+| | Đổi ảnh | Tắt, 5s, **10s**, 30s, 1 phút, 5 phút |
+| Hệ thống | Địa điểm thời tiết | 34 tỉnh / thành |
+| | Mã PIN web | **Ngẫu nhiên**, Cố định (`1510` hoặc PIN bạn đặt), Tắt |
+| | Tự tắt khi dùng pin | Tắt, 10, **30**, 60 phút |
+| | Xóa lịch sử xem | Xóa lịch sử |
+| | Thông tin | Địa chỉ và cấu hình |
+
+Tự tắt khi dùng pin chỉ hoạt động ở màn hình đồng hồ, trừ trang thông số PC, khung ảnh và khi đang đọc tin. Chế độ và chất lượng chỉnh tại đây áp dụng từ video sau; chuyển từ menu Đang phát hoặc web thì áp dụng ngay.
+
+## 9. Khắc phục sự cố
+
+| Triệu chứng | Cách xử lý |
+|---|---|
+| **"Khong thay server"** | Chạy `server.py`; dùng cùng mạng (WiFi khách thường chặn thiết bị); kiểm tra firewall |
+| "Khong thay server (IP nhap tay)" | IP nhập tay sai hoặc đã đổi. Vào cài WiFi và xóa **IP server** |
+| **"Mat ket noi server"** | Chạy lại `server.py`; board tự kết nối |
+| **"Không phát được"** hoặc YouTube đòi đăng nhập | Cập nhật: `pip install -U "yt-dlp[default]"`; sau đó xem mục 10 |
+| **"Không nghe được đài này"** | Sửa link trong `RADIO_data.json` |
+| Có hình, không có tiếng | Kiểm tra dây I2S; bấm BACK để tăng âm lượng |
+| Hình hoặc tiếng bị giật | Đưa board gần router, chọn chất lượng Thấp |
+| Màn hình đen hoặc `[FAIL] Memory` | Chọn **OPI PSRAM** rồi nạp lại |
+| Xoay bị ngược chiều | Đổi dây CLK và DT |
+| Một nấc xoay nhảy hai mục | Đổi `#define ENC_STEPS 2` thành `4` rồi nạp lại |
+| Thời tiết, tin, tỷ giá trống | Kiểm tra internet của PC |
+| Không có mã QR / thông số PC | `pip install qrcode psutil`, chạy lại server |
+
+Mở firewall (cửa sổ lệnh quyền Administrator):
+
+```
+netsh advfirewall firewall add rule name="ESP32S3 TCP" dir=in action=allow protocol=TCP localport=8080
+netsh advfirewall firewall add rule name="ESP32S3 UDP" dir=in action=allow protocol=UDP localport=8081-8082
+```
+
+## 10. YouTube đòi đăng nhập (cookies)
+
+1. Đăng nhập YouTube trên trình duyệt PC.
+2. Xuất `cookies.txt` bằng tiện ích như **"Get cookies.txt LOCALLY"**.
+3. Đặt file cạnh `server.py` rồi chạy lại.
+
+Hoặc đặt `COOKIES_BROWSER = "chrome"` (`"edge"`, `"firefox"`) ở phần đầu `server.py`.
+
+**Không chia sẻ `cookies.txt`** vì file chứa phiên đăng nhập của bạn. Không đưa file này lên Git.
+
+## 11. Thông tin kỹ thuật
+
+| Cổng | Giao thức | Mục đích |
+|---|---|---|
+| 8080 | TCP | Trang web và kênh board (giao diện, tiếng, điều khiển) |
+| 8081 | UDP | Beacon để board tự tìm server |
+| 8082 | UDP | Hình |
+
+Dịch vụ bên ngoài: YouTube, SponsorBlock, Open-Meteo, Tuổi Trẻ (dự phòng Thanh Niên, Dân trí), vang.today, Vietcombank.
+
+```
+Thư mục server
+├── server.py
+├── cookies.txt          (tùy chọn)
+├── run.bat              (tùy chọn)
+├── ESP32S3_data.json    (tự tạo: yêu thích, lịch sử, hàng đợi, playlist, cài đặt, PIN)
+├── RADIO_data.json      (tự tạo: danh sách đài)
+└── Picture_data/        (tự tạo: ảnh)
+```
+
+<div align="center">
+
+**Được làm bởi Thoại cho cộng đồng ESP32**
+
+</div>
